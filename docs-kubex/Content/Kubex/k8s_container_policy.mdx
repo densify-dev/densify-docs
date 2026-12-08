@@ -84,8 +84,16 @@ Operational Windowing specifies the analysis period and the samples used for ana
 
 ### ML Model Strategy
 
-- **Combined** looks at the historical workload range and generates a 24-hr representative model
-- **Outer envelope** will react quickly to any increase in usage
+The Kubex ML Model is a representative 24-hour utilization profile built from historical utilization metrics. Kubex provides three modeling strategies, each designed to respond differently to changes in utilization patterns. Select the strategy that best aligns with your desired optimization behavior.
+
+- **Adaptive Combined (Quick Upsizing and Downsizing)**: Responds quickly to increases in utilization while ensuring that temporary spikes do not result in unnecessarily high resource requests once utilization returns to normal levels.  
+There are 2 parameters when this option is chosen:
+   *Recent Evaluation Window*: Most recent look back period to check to higher utilization which would result in Request upsizing.
+   *Evevated Hours*: # of hours of higher utilization within the evaluation window. E.g., 2hrs out of the last 24hrs with higher utilization = Request upsizing.
+     
+- **Combined (Gradual Upsizing and Downsizing)**: Builds a representative 24-hour utilization model from historical workload data, giving equal weight to utilization metrics regardless of their recency. This allows for gradual adjustments to resource requests as workload patterns evolve.
+
+- **Outer envelope (Quick Upsizing and Gradual Downsizing)**: Builds a representative 24-hour utilization model by selecting the highest sustained utilization for each hour of the day across the historical workload range, rather than combining it with lower utilization values. This enables a rapid response to increased utilization while retaining higher resource requests until the elevated activity falls outside the historical range.
 
 ### Guaranteed QoS
 
