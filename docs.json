@@ -45,6 +45,38 @@
         {
             "source": "/docs-kubex/content/general/supported_platforms",
             "destination": "/docs-kubex/Content/General/supported_platforms"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Overview",
+            "destination": "/docs-kubex/Content/Kubex/Automation_Engine_Overview"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Engine_Getting_Started",
+            "destination": "/docs-kubex/Content/Kubex/automation-engine/getting-started"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Engine_Configuration_Reference",
+            "destination": "/docs-kubex/Content/Kubex/automation-engine/configuration-reference"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Engine_Safety_and_Operations",
+            "destination": "/docs-kubex/Content/Kubex/automation-engine/safety-controls"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Engine_Troubleshooting_and_FAQ",
+            "destination": "/docs-kubex/Content/Kubex/automation-engine/troubleshooting"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Automation_Engine_Policy_Model",
+            "destination": "/docs-kubex/Content/Kubex/Automation_Engine_Overview"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Data_Collection_Alternate_Methods",
+            "destination": "/docs-kubex/Content/Kubex/Data_Collection_Overview"
+        },
+        {
+            "source": "/docs-kubex/Content/Kubex/Data_Collection_Prerequisites",
+            "destination": "/docs-kubex/Content/Kubex/Data_Collection_Overview"
         }
     ],
     "navigation": {

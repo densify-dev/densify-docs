@@ -1,9 +1,44 @@
 ---
 title: "Kubex Automation Engine"
 ---
+<Accordion title="1.20.0 - December 02, 2026">
+  ### Breaking
+  - **[Explicit GPU request/limit pairs and permissions](https://github.com/densify-dev/helm-charts/blob/master/charts/kubex-automation-engine/BREAKING.md#upgrading-to-1200-or-later-explicit-gpu-requestlimit-pairs-and-permissions)**: GPU requests and limits now require independent opt-in and a complete effective selected pair per container. Migrate request-only static targets and strategy permissions, including legacy Helm `gpu.request` / `gpu.requests` settings, See the migration guide linked above.
+  - **[GPU/KAI contract removal](https://github.com/densify-dev/helm-charts/blob/master/charts/kubex-automation-engine/BREAKING.md#upgrading-to-1200-or-later-gpukai-contract-removal)**: GPU/KAI configuration no longer requires an experimental acknowledgement. Remove `spec.experimental` from resources and `experimental.gpuKaiContract` from Helm values; explicit GPU action enablement is still required.
+  
+  **Added:**
+  - Built-in self-automation for the engine: an engine-only strategy and proactive policy that can raise the `kubex-automation-engine` Deployment's CPU and memory limits, bounded by `selfAutomation.cpuLimitCeiling` (default `4`) and `selfAutomation.memoryLimitCeiling` (default `32Gi`). Set `selfAutomation.enabled` to `false` to turn it off. See [Advanced Configuration](/docs-kubex/Content/Kubex/automation-engine/advanced-configuration).
+  - KAI NvFractions mode selection through `kai.gpuSharingMode`, with separate static GPU request and limit targets and fixed-buffer vLLM tuning against guaranteed memory. GPU limit automation defaults to disabled; HAMi-core remains the API default. Requires eviction-based resize. Before using NvFractions examples, follow [GPU Sharing with KAI](/docs-kubex/Content/Kubex/automation-engine/gpu-sharing-with-kai) for the pinned KAI `v0.19.1` installation, prerequisites, and readiness checks.
+  
+  **Changed:**
+  - The default protected namespace patterns now include `vmware-system-*`, so VMware system namespaces are not automated.
+  - Proactive GPU targets now read `gpu.recommendedGpuRequest`. Update local recommendation files that use legacy `gpuOverallOptimal`; there is no legacy fallback.
+  - NvFractions resizes always write `gpu-fraction.limit`, including fixed allocations where request equals limit. Existing matching Pods with an omitted limit are not evicted solely to add the annotation.
+  - GPU automation now requires explicit selected request and limit targets per container, with no omitted-target fallback to the other member, live Pod, or workload template. Native NVIDIA and KAI HAMi-core require equal logical targets; NvFractions allows separate values satisfying `0 < request <= limit < 1`. After bounds, each changing member must be enabled or the entire GPU pair is blocked. Unchanged members must remain explicit but need no direction enabled; unrelated CPU and memory changes can still proceed. Static policy admission remains backend-neutral, but each container entry with `requests.gpu` must specify `limits.gpu` in the same entry; another entry or policy cannot supply the required limit. Proactive and GPU reactive recommendations emit equal explicit pairs. GPU request and limit actions are independently disabled by default. Legacy Helm `policy.policies` now renders explicit GPU limit permissions and bounds through `gpu.limits` or its `gpu.limit` alias, alongside `gpu.requests` / `gpu.request`. Omitted limits remain disabled.
+  - The container LimitRange filter now also applies when a pod is created and to in-place resizes, and the resource quota pre-check counts quotas set on the plain `cpu`, `memory` and `ephemeral-storage` keys.
+  
+  **Fixed:**
+  - Rollback no longer evicts the same pods over and over when a filter or strategy setting (VPA, HPA, a disabled resize direction, the minimum change threshold, `skip-containers`) holds part of the rollback target back: while a workload is rolling back, its saved rollback values are applied without those checks. See [Rollback Backoff](/docs-kubex/Content/Kubex/automation-engine/rollback-backoff).
+  - Each rollback turn now recreates at most `spec.maxRecreationsPerPod` pods per live pod (new `RollbackPolicy` and `ClusterRollbackPolicy` field, default `2`), then emits a `RollbackRecreationLimitReached` warning event and moves to backoff. See [Rollback Backoff](/docs-kubex/Content/Kubex/automation-engine/rollback-backoff).
+</Accordion>
+
+<Accordion title="1.19.0 - November 26, 2026">
+  **Added:**
+  - The controller exposes `kubex_automation_controller_build_info`, and the gateway sidecar exposes `kubex_automation_gateway_build_info` on a new `gateway-metrics` port set by `gateway.metricsPort` (default `8182`). Both report the component's version and Git commit. The metrics Service and the optional ServiceMonitor include the gateway port. See [Build Information Metrics](/docs-kubex/Content/Kubex/automation-engine/configuration-reference#build-information-metrics).
+  - The controller exposes `kubex_pod_owner{namespace, pod, owner_kind, owner_name}`, which maps each pod to its owning workload (looking through ReplicaSet, Job and ReplicationController parents). Only the elected leader emits it. Set `metrics.podOwnerEnabled` to `false` to turn it off. The controller role gains `list` and `watch` on `replicationcontrollers`, and the ServiceMonitor sets `honorLabels: true` on the controller endpoint. See [Pod Ownership Metric](/docs-kubex/Content/Kubex/automation-engine/configuration-reference#pod-ownership-metric).
+  
+  **Changed:**
+  - The gateway sidecar image is now `densify/automation-gateway:1.11`, which serves the gateway build information metric.
+  
+  **Fixed:**
+  - Setting `spec.automationEnabled` to `false` in the global configuration now also stops rightsizing at pod admission, not only new automation by the controller. No restart is needed, and changes already applied are not reverted.
+  - Automation reasons reported to Kubex are now cleared when a workload is deleted or its recommendations are removed, so stale reasons no longer remain.
+  - `webhook.port` now sets the port the controller's webhook server binds to. Before, the server always listened on `9443`, so any other value left the `webhook` container port and Service pointing at a port nothing served.
+</Accordion>
+
 <Accordion title="1.18.0 - November 06, 2026">
   ### Breaking
-  - **[Rollback recovery may bypass PodDisruptionBudgets](./BREAKING.md#upgrading-to-1180-or-later-rollback-recovery-may-bypass-poddisruptionbudgets)**: when a resize fails and a rollback policy restores the previous resources, pods still running the failed resize are recreated one at a time. If a PodDisruptionBudget would block that eviction and leave the workload stuck on the failed resize, the pod is deleted gracefully so the rollback can finish. This applies only to rollback recovery; normal automation still respects PodDisruptionBudgets. See [Rollback Policies](./docs/Rollback-Policies.md#rollback-recovery-behavior-breaking-change).
+  - **[Rollback recovery may bypass PodDisruptionBudgets](https://github.com/densify-dev/helm-charts/blob/master/charts/kubex-automation-engine/BREAKING.md#upgrading-to-1180-or-later-rollback-recovery-may-bypass-poddisruptionbudgets)**: when a resize fails and a rollback policy restores the previous resources, pods still running the failed resize are recreated one at a time. If a PodDisruptionBudget would block that eviction and leave the workload stuck on the failed resize, the pod is deleted gracefully so the rollback can finish. This applies only to rollback recovery; normal automation still respects PodDisruptionBudgets. See [Rollback Policies](/docs-kubex/Content/Kubex/automation-engine/rollback-policies#rollback-recovery-behavior-breaking-change).
   
   **Added:**
   - `ObjectPatch` and `ClusterObjectPatch` can patch HorizontalPodAutoscalers, PodDisruptionBudgets and OpenShift ClusterAutoscalers, as well as Karpenter NodePools. Each permission can be turned off under `rbac.objectPatches`.
@@ -38,7 +73,7 @@ title: "Kubex Automation Engine"
 
 <Accordion title="1.16.0 - October 22, 2026">
   **Added:**
-  - Ephemeral-storage right-sizing automation for container requests and limits. It is off by default. See [Proactive Policies](./docs/Proactive-Policies.md#ephemeral-storage) for more details.
+  - Ephemeral-storage right-sizing automation for container requests and limits. It is off by default. See [Proactive Policies](/docs-kubex/Content/Kubex/automation-engine/proactive-policies#ephemeral-storage) for more details.
   
   **Changed:**
   - The dry-run webhook probe Pod now runs with secure default security contexts that satisfy restricted pod security settings; see the configuration reference for the new values.
@@ -61,7 +96,7 @@ title: "Kubex Automation Engine"
   - The pre-delete cleanup job's resources are now configurable through `cleanup.resources`.
 </Accordion>
 
-<Accordion title="1.15.0 - October 05, 2026">
+<Accordion title="1.15.0 - October 08, 2026">
   **Added:**
   - Multi-policy container rightsizing: multiple policies of the same kind can now manage different containers of the same workload. Opt in with `globalConfiguration.multiPolicyContainerRightsizingEnabled`, and use the new `scope.containers` field to target specific containers.
   - Mutation logs now include the workload's current replica count.
@@ -553,19 +588,3 @@ The Kubex Automation Controller automatically implemented Kubex's optimization r
   - **Selective Automation**--Ability to include or exclude specific workload types (e.g., Deployment, StatefulSet) from automation.
   - **Offline Resilience**--Mutations are cached locally during connectivity issues and synchronized when connection is restored.
 </Accordion>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
