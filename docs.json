@@ -198,6 +198,7 @@
                             {
                                 "group": "GPU Optimization",
                                 "pages": [
+                                    "docs-kubex/Content/Kubex/automation-engine/local-proactive-gpu-eligibility",
                                     "docs-kubex/Content/Kubex/automation-engine/gpu-reactive-policies",
                                     "docs-kubex/Content/Kubex/automation-engine/gpu-consolidation-policy",
                                     "docs-kubex/Content/Kubex/automation-engine/gpu-sharing-with-kai"
