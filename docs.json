@@ -77,6 +77,14 @@
         {
             "source": "/docs-kubex/Content/Kubex/Data_Collection_Prerequisites",
             "destination": "/docs-kubex/Content/Kubex/Data_Collection_Overview"
+        },
+        {
+            "source": "/docs/WebHelp_Densify_Cloud/Content/Release_Notes/docs/Proactive-Policies",
+            "destination": "/docs-kubex/Content/Kubex/automation-engine/proactive-policies"
+        },
+        {
+            "source": "/docs/WebHelp_Densify_Cloud/Content/Densify_Com/Using_the_Public_Cloud_Connection_Wizard.htm",
+            "destination": "/docs/WebHelp_Densify_Cloud/Content/Densify_Com/Using_the_Public_Cloud_Connection_Wizard"
         }
     ],
     "navigation": {
