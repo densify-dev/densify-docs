@@ -4,13 +4,50 @@ title: "Kubex Features"
 
 This topic summarizes both new and updated features introduced in Kubex
 
+<Accordion title="5.5 December 16, 2026">
+    The following changes have been made to Kubex in this release:
+
+    - **Kubernetes settings are easier to find**
+      - The K8s Connections, Policies, User Management & System Configuration are now in the left-hand menu, making these pages more visible.
+      <Frame caption="Figure: Settings">
+        <img src="/images/docs/ReleaseNotes/v5.x/setting_menu.png" width="100%" />
+      </Frame>
+
+    - **Combined K8s Connection and Automation pages**
+      - The connection and automation settings are now available together on a single page.
+      <Frame caption="Figure: K8s Connection">
+        <img src="/images/docs/ReleaseNotes/v5.x/K8s_connections.png" width="100%" />
+      </Frame>
+
+    - **CPU and memory downsizing caps based on the original manifest**
+      - You can now set the maximum CPU and memory request and limit reductions as a percentage of the original manifest values.
+      - Previously, the cap was based on current values. Because those values change after automation, the cap could keep decreasing with each analysis cycle. Using the unchanged manifest values keeps the downsizing cap consistent over time.
+      <Frame caption="Figure: Settings">
+        <img src="/images/docs/ReleaseNotes/v5.x/max_decrease.png" width="100%" />
+      </Frame>
+
+    - **Redesigned Node Group page**
+      - A refreshed look and feel for Node Groups.
+      - KPI summaries at the top provide a high-level view, with trend charts and a node group table offering pre-built views that bring important data together and reduce horizontal scrolling.
+      - You can still create your own views, drill down to the nodes in a node group, and navigate to node risks more easily.
+      <Frame caption="Figure: Node Group">
+        <img src="/images/docs/ReleaseNotes/v5.x/node_group.png" width="100%" />
+      </Frame>
+
+    - **Container risk trend charts**
+      - New charts track kill events and CPU throttling over time, helping you see how automation reduces risk in your environment.
+      <Frame caption="Figure: Risk Trends">
+        <img src="/images/docs/ReleaseNotes/v5.x/risk_trend.png" width="100%" />
+      </Frame>
+</Accordion>
+
 <Accordion title="5.4 November 04, 2026">
     The following changes have been made to Kubex in this release:
 
     - **JVM Analysis**
       - With this release, you have the option to get CPU/Memory Request recommendation for JVM container if it is safe. 
         - Safety is based on how active the JVM Garbage Collector is
-        - Higher activity points to JVM pressure, and for safety, Kubex wont recommend downsizing Requests. 
+        - Higher activity points to JVM pressure, and for safety, Kubex won't recommend downsizing Requests.
         - Kubex will still not recommend any downsizing for CPU/Memory Limits, which will be in a future release.
       - The policy allows you 3 options as shown below:
         - Preserve: no Request recommendations (default)
@@ -51,7 +88,7 @@ This topic summarizes both new and updated features introduced in Kubex
 
     - **Policy setting for Limit-Request ratio**
       - Use this setting if you want to set the max allowed CPU/Memory Limit-Request ratio for recommendations
-      - This is useful if for very peaky workloads, you dont want the limits and requests to be very far apart
+      - This is useful if for very peaky workloads, you don't want the limits and requests to be very far apart
 
     - **Policy setting for HPA CPU & Memory overhead**
       - Updates to split this setting into CPU and Memory HPA overhead (previously it was one setting)
