@@ -1,0 +1,246 @@
+---
+title: "Self-Hosted Kubex: Upgrade and Maintenance Guide"
+sidebarTitle: "Upgrade and Maintenance"
+---
+
+## Overview
+
+Use this guide after you install Kubex with the [Kubex Self-Hosted Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide). It covers the tasks you repeat while Kubex runs:
+
+- **Upgrade Kubex** to a new version.
+- **Change CPU and memory**, for example when you move to a larger tier.
+- **Replace the license key**, for example on renewal.
+
+Throughout this guide, replace values in angle brackets, such as `<namespace>`, with your own. Use the same values you used in the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide). If you named your `KubexApp` something other than `kubex-prod`, use that name in the commands.
+
+## Upgrade Kubex
+
+Upgrade Kubex when Kubex releases a new version. Each release comes as a new pair of installation files on the Kubex FTP site.
+
+An upgrade has two parts:
+
+1. **Load the new images into your registry.** Your cluster can't pull from the Kubex FTP site, so each release's images go into your registry first.
+2. **Upgrade the Kubex operator.** Each operator version deploys a fixed set of image versions. When you upgrade the operator, it upgrades your Kubex instance to those versions automatically. Your `KubexApp` doesn't list image versions, so you don't need to edit it unless the release notes ask you to.
+
+Load the images **before** you upgrade the operator. If the operator upgrades first, it deploys image versions that aren't in your registry yet, and the pods stay in `ImagePullBackOff` until the images are pushed.
+
+### Upgrade steps
+
+The upgrade has five steps:
+
+1. Prepare for the upgrade.
+2. Download the new installation files.
+3. Load the new images into your registry.
+4. Upgrade the Kubex operator.
+5. Apply any new settings and check the upgrade.
+
+### Step 1: Prepare for the upgrade
+
+**Read the release notes** for every version between your current version and the new one. Check for:
+
+- versions that must be installed first;
+- new or changed `KubexApp` settings;
+- required versions of the CNPG or RabbitMQ operators.
+
+**Check your current version and that the instance is healthy.** Upgrade only from the `Ready` phase:
+
+```bash
+kubectl get kubexapp kubex-prod -n <namespace> \
+  -o jsonpath='{.status.phase}{"  "}{.status.release}{"\n"}'
+```
+
+If the phase is `Blocked` or `Failed`, fix that first (see *Instance in Blocked or Failed phase* in the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide), Troubleshooting).
+
+**Back up the PostgreSQL database.** Downgrades aren't supported, so a backup is your way back if the upgrade fails. 
+
+**Plan a maintenance window.** Kubex services restart during the upgrade and may be briefly unavailable.
+
+**Check your tools.** You need the same tools as for the installation: `docker` on a workstation that can reach your registry, and `kubectl` and `helm` configured for the cluster.
+
+### Step 2: Download the new installation files
+
+Download both archives for the new version from the Kubex FTP site:
+
+- `container-images-<version>.tar.gz`
+- `postgres-image-<version>.tar.gz`
+
+### Step 3: Load the new images into your registry
+
+These are the same commands as in Step 2 of the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide). Use a new working directory for each version, so that the image list only contains the new version's images.
+
+**3a. Extract and load the images**
+
+```bash
+mkdir -p kubex-<version> && cd kubex-<version>
+
+# Application images (the archive also contains the Helm chart)
+mkdir -p container-images-extracted
+tar -xzf ../container-images-<version>.tar.gz -C container-images-extracted
+gunzip -c container-images-extracted/images/container-images.tar.gz \
+  | docker load | tee -a load.log
+
+# PostgreSQL image
+gunzip -c ../postgres-image-<version>.tar.gz | docker load | tee -a load.log
+
+# Save the list of loaded images
+sed -n 's/^Loaded image: //p' load.log > kubex-images.txt
+cat kubex-images.txt
+```
+
+Check that every image in the list has the new version tag.
+
+**3b. Tag and push the images to your registry**
+
+Use the same registry as your instance (`images.registry` in `kubexapp.yaml`), and keep each image's path and name exactly as loaded.
+
+```bash
+docker login <your-registry>
+
+REGISTRY=<your-registry>   # for example registry.example.com/kubex
+
+while read -r img; do
+  docker tag "$img" "$REGISTRY/$img"
+  docker push "$REGISTRY/$img"
+done < kubex-images.txt
+```
+
+**3c. Check that all images are in your registry (optional)**
+
+```bash
+while read -r img; do
+  docker manifest inspect "$REGISTRY/$img" > /dev/null \
+    && echo "OK      $img" || echo "MISSING $img"
+done < kubex-images.txt
+```
+
+Every line should start with `OK`. Push any missing image again before you continue.
+
+**3d. RabbitMQ and Redis images (only if you copy them to your registry)**
+
+If you set `rabbitmq.image`, `rabbitmq.setupImage` and `redis.image` during installation ([Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide), Step 2c), Kubex keeps using those images after an upgrade. If the release notes list new RabbitMQ or Redis images, copy them into your registry as in [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide) Step 2c, and update the three settings in `kubexapp.yaml`. You apply the file in Step 5a.
+
+If the release notes say the major version of RabbitMQ or Redis changes, follow their instructions: the operator stops an instance whose RabbitMQ or Redis major version changes (phase `Blocked`).
+
+### Step 4: Upgrade the Kubex operator
+
+Use the Helm chart from the new archive and the new operator image tag. Run this from the `kubex-<version>` directory:
+
+```bash
+ls container-images-extracted/helm/   # shows kubex-operator-<chart-version>.tgz
+
+OPERATOR_TAG=$(sed -n 's|^kubex/operator:||p' kubex-images.txt)
+echo "$OPERATOR_TAG"
+
+helm upgrade --install kubex-operator \
+  container-images-extracted/helm/kubex-operator-<chart-version>.tgz \
+  --namespace kubex-operator-system \
+  --set manager.image.repository=<your-registry>/kubex/operator \
+  --set manager.image.tag=$OPERATOR_TAG
+```
+
+If you added other `--set` options or a values file when you installed the operator, include them again. Helm resets any setting you leave out to the chart default.
+
+Check that the new operator is running:
+
+```bash
+helm list -n kubex-operator-system       # CHART shows the new chart version
+kubectl get pods -n kubex-operator-system
+```
+
+The operator now upgrades your Kubex instance. No further action is needed while it runs.
+
+### Step 5: Apply any new settings and check the upgrade
+
+**5a. Apply new settings (only if the release notes ask for it, or you updated the RabbitMQ and Redis images in Step 3d)**
+
+Update `kubexapp.yaml` as the release notes describe, then apply it:
+
+```bash
+kubectl apply -f kubexapp.yaml
+```
+
+**5b. Check the upgrade**
+
+Watch the pods restart:
+
+```bash
+kubectl get pods -n <namespace> -w
+```
+
+Check the phase and release:
+
+```bash
+kubectl get kubexapp kubex-prod -n <namespace> \
+  -o jsonpath='{.status.phase}{"  "}{.status.release}{"\n"}'
+```
+
+The upgrade is complete when the phase is `Ready` and the release matches the new version. If the phase is `Blocked` or `Failed`, see *If the upgrade fails*.
+
+Then check that:
+
+- the web UI opens at `https://<kubex.example.com>`;
+- your clusters show recent data in **Data Collection Status** after their next hourly collection.
+
+### If the upgrade fails
+
+**Pods stuck in `ImagePullBackOff`:** an image is missing from your registry, or was pushed with a changed path. Run the check in Step 3c and push any missing image. For RabbitMQ or Redis pods, check that the cluster can reach Docker Hub, or that you copied the new images and updated `kubexapp.yaml` (Step 3d). The pods recover on their own once the image can be pulled.
+
+**Phase is `Blocked` or `Failed`:** follow *Instance in Blocked or Failed phase* in the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide), Troubleshooting. 
+
+If the problem persists, contact Kubex Support with the operator logs, the output of `kubectl describe kubexapp kubex-prod -n <namespace>`, and the output of `kubectl get pods,jobs -n <namespace>`.
+
+### What this upgrade doesn't change
+
+- **Kubex Collection Stack:** upgrading Kubex doesn't upgrade the stack in your connected clusters. Upgrade each cluster's stack as described in the Kubex documentation, and keep it at version 1.1.50 or later.
+- **CNPG and RabbitMQ operators:** upgrade these only if the release notes require it.
+- **Storage:** storage sizes and storage classes can't be changed by an upgrade.
+
+## Change CPU and memory
+
+The `sizing` setting in `kubexapp.yaml` sets CPU and memory for all Kubex services. Change it when your environment grows into a larger tier (see *Growth* in the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide)). To change one application service only, add or edit its override under `spec.services`, as described in *Optional: adjust CPU and memory for one service* in Step 5 of the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide). PostgreSQL, RabbitMQ and Redis always use the values for your `sizing` tier.
+
+1. Edit `sizing` or `spec.services` in `kubexapp.yaml`.
+2. Check that the cluster has enough free capacity for the new values ([Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide), Step 4).
+3. Apply the file:
+
+```bash
+kubectl apply -f kubexapp.yaml
+```
+
+4. Check that the changed services restarted and the phase is `Ready`:
+
+```bash
+kubectl get pods -n <namespace>
+kubectl get kubexapp kubex-prod -n <namespace> -o jsonpath='{.status.phase}{"\n"}'
+```
+
+The services you changed restart and may be briefly unavailable. Changing `sizing` also changes the CPU and memory of PostgreSQL, RabbitMQ and Redis, so the database and message broker restart too: plan a maintenance window, as for an upgrade.
+
+Storage sizes and storage classes can't be changed this way. When you move to a larger tier, only CPU and memory change; storage keeps the sizes set at installation. Don't edit the storage settings in `kubexapp.yaml`: the operator rejects a different size or storage class for the Kubex file storage with the error `changing shared storage requires manual migration`.
+
+## Replace the license key
+
+When Kubex sends you a new license key (for example, on renewal):
+
+1. Apply the new Secret file:
+
+```bash
+kubectl apply -f <new-license-secret-file>.yaml -n <namespace>
+```
+
+2. Restart the services that read the key:
+
+```bash
+kubectl rollout restart deployment/<namespace>-webservice deployment/<namespace>-tsdbloader -n <namespace>
+```
+
+3. Check that both restarts completed:
+
+```bash
+kubectl rollout status deployment/<namespace>-webservice -n <namespace>
+kubectl rollout status deployment/<namespace>-tsdbloader -n <namespace>
+```
+
+Don't delete the old Secret before you apply the new one.
+
+If Kubex still reports an invalid or expired license key, check that the new Secret has the same name as `appKeySecret` in `kubexapp.yaml`. 

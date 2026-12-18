@@ -1,0 +1,142 @@
+---
+title: "Self-Hosted Kubex: Planning Guide"
+sidebarTitle: "Planning Guide"
+description: "Prerequisites, sizing, and cluster capacity"
+---
+
+## Overview
+
+Use this guide before you install Kubex. It covers everything you need to prepare or decide:
+
+1. check the prerequisites, for the cluster where you install Kubex and for each cluster you connect to it;
+2. pick a size tier for your environment;
+3. set the storage values for your tier;
+4. reserve enough cluster capacity for Kubex.
+
+Step 5 sums up the values you then enter in the `KubexApp` resource when you follow the [Kubex Self-Hosted Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide).
+
+## Step 1: Check the prerequisites
+
+Make sure you have the following before you start the installation.
+
+| Prerequisite | What you need |
+| --- | --- |
+| Kubernetes cluster | A cluster with enough free capacity for your tier (Step 4) |
+| Cluster access | cluster-admin rights. The operators add cluster-wide resource types (CRDs). |
+| Tools | `kubectl` and `helm` configured for the target cluster, and `docker` on a workstation that can reach your container registry |
+| Container registry | A registry your cluster can pull from, and permission to push images to it |
+| Kubex installation files | Two archives provided by Kubex: `container-images-<version>.tar.gz` and `postgres-image-<version>.tar.gz` |
+| RabbitMQ and Redis images | These aren't in the Kubex archives. Either your cluster can pull them from Docker Hub, or you copy them into your registry before you install ([Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide), Step 2c). |
+| License key | A Kubernetes Secret file provided by Kubex |
+| Storage class for Kubex file storage | A class that provisions **ReadWriteMany** volumes, for example Amazon EFS, Azure Files or an NFS provisioner |
+| Storage class for PostgreSQL, RabbitMQ and Redis | Any class that provisions volumes automatically; your cluster's default class usually works. For the L tier, use SSD-backed storage (Step 3). |
+| Ingress controller | To expose Kubex over HTTPS on port 443, both the web UI and the API that your clusters' data collection and automation connect to |
+| Kubex hostname and TLS certificate | A DNS name for Kubex that resolves from every cluster you connect, and a TLS certificate for it from a publicly trusted certificate authority. Certificates from a private (internal) certificate authority aren't supported yet for cluster connections. |
+
+Kubex volumes can't be resized through the `KubexApp` resource after installation, so choose storage sizes for your tier up front (Step 3). If your cluster has no storage provisioner, see Appendix A of the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide).
+
+### Clusters you connect to Kubex
+
+Kubex collects container data and runs automation through the **Kubex Collection Stack**, a Helm chart you install in each Kubernetes cluster you connect to Kubex. This includes the cluster where Kubex itself runs, if you want Kubex to optimize it. The stack always connects out to Kubex. Kubex never connects into your clusters.
+
+Each cluster you connect needs the following.
+
+| Prerequisite | What you need |
+| --- | --- |
+| Network access | Outbound HTTPS (port 443) to the Kubex hostname. Data collection can go through an HTTP proxy. Automation needs a direct connection. |
+| Cluster access and tools | cluster-admin rights, and `kubectl` and `helm` configured for the cluster |
+| Container images | Access to Docker Hub, `quay.io` and `registry.k8s.io`, directly or through an image proxy, to pull the Kubex Collection Stack images |
+| Kubex Collection Stack version | **1.1.50 or later.** Earlier versions accept only `*.kubex.ai` hostnames. If a cluster already runs an older version, upgrade it before connecting it to self-hosted Kubex. |
+
+The cluster where Kubex runs also connects through the Kubex hostname, like any other cluster.
+
+## Step 2: Choose your size tier
+
+Count the **running containers across all Kubernetes clusters** you will connect to Kubex. Count every container in every running pod. For example, a Deployment with 10 replicas whose pods each have 2 containers counts as **20 running containers**.
+
+Then pick the tier for the number you expect in **12 months**, not today's count.
+
+| Tier | Running containers | `sizing` value in `KubexApp` |
+| --- | --- | --- |
+| **S** | Up to 10,000 | `small` |
+| **M** | 10,000 – 50,000 | `medium` |
+| **L** | 50,000 – 200,000 | `large` |
+| **Custom** | More than 200,000 | Contact Kubex for sizing |
+
+**Growth:** move to the next tier when your environment reaches about **80% of your tier's upper limit**.
+
+To count running containers in a cluster:
+
+```bash
+kubectl get pods -A --field-selector=status.phase=Running \
+  -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.name}{"\n"}{end}{end}' | wc -l
+```
+
+Run it in each cluster and add the results.
+
+## Step 3: Set storage for your tier
+
+| Setting | Where in `KubexApp` | Default | S | M | L |
+| --- | --- | --- | --- | --- | --- |
+| PostgreSQL storage | `database.postgresStorageSize` | 50 Gi | 160 Gi | 800 Gi | 3 Ti |
+| Kubex analysis file storage (ReadWriteMany) | `storage.managed.agnostic.size` | 10 Gi | 10 Gi | 10 Gi | 10 Gi |
+| Kubex customer file storage (ReadWriteMany) | `storage.managed.customer.size` | 10 Gi | 10 Gi | 10 Gi | 10 Gi |
+| RabbitMQ storage | `rabbitmq.storageSize` | 10 Gi | 10 Gi | 10 Gi | 10 Gi |
+| Redis storage | `redis.storageSize` | 5 Gi | 5 Gi | 5 Gi | 5 Gi |
+| PostgreSQL storage class | `database.postgresStorageClass` | cluster's default storage class | Any | Any | SSD-backed, min. IOPS 12K |
+
+How storage behaves:
+
+- **PostgreSQL storage** grows during the first months as Kubex collects metric history. It levels off once the 95-day retention period is reached, then grows only as your environment grows. The values above are sized for the top of each tier, plus headroom for database maintenance.
+- **Total storage:** about 195 Gi (S), 835 Gi (M) or 3.03 Ti (L), of which 20 Gi is ReadWriteMany.
+
+## Step 4: Reserve cluster capacity
+
+The `sizing` value for your tier sets the CPU and memory requests and limits of all Kubex components, including PostgreSQL, RabbitMQ and Redis.
+
+- **Requests:** the cluster where you install Kubex needs at least this much **allocatable** capacity free for the Kubex namespace.
+- **Limits:** the most Kubex can use at peak, for example during analysis runs. Plan headroom above the requests if you can, especially for S, where the application services request much less than their limits.
+- **Largest single pod:** at least one node must have this much allocatable capacity.
+
+Your cluster's own system workloads aren't included.
+
+| Tier | `sizing` | vCPU (requests) | Memory (requests) | vCPU (limits) | Memory (limits) | Largest single pod |
+| --- | --- | --- | --- | --- | --- | --- |
+| S | `small` | 5.85 | 40.3 GiB | 14.95 | 60.7 GiB | PostgreSQL: 4 vCPU, 32 GiB |
+| M | `medium` | 13.3 | 83.7 GiB | 23.2 | 107.2 GiB | PostgreSQL: 8 vCPU, 64 GiB |
+| L | `large` | 27.3 | 162.7 GiB | 36.7 | 188.2 GiB | PostgreSQL: 16 vCPU, 128 GiB |
+| Custom | – | Contact Kubex | Contact Kubex | Contact Kubex | Contact Kubex | Contact Kubex |
+
+If an application service needs more or less CPU or memory than its tier provides, you can override it for that service when you install ([Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide), Step 5). PostgreSQL, RabbitMQ and Redis always use the values for your tier. Add the difference to the figures above.
+
+## Step 5: Your values for the installation
+
+Write down these values. You enter them in the `KubexApp` resource in Step 5 of the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide).
+
+| `KubexApp` setting | Your value | From |
+| --- | --- | --- |
+| `sizing` |  | Step 2 |
+| `database.postgresStorageSize` |  | Step 3 |
+| `database.postgresStorageClass` |  | Steps 1 and 3 |
+| `rabbitmq.storageSize` |  | Step 3 |
+| `redis.storageSize` |  | Step 3 |
+| `storage.managed.agnostic.size` |  | Step 3 |
+| `storage.managed.customer.size` |  | Step 3 |
+| `rabbitmq.image`, `rabbitmq.setupImage`, `redis.image` (only if you copy the images to your registry) |  | Step 1 |
+| `storage.managed.storageClassName` (ReadWriteMany class) |  | Step 1 |
+
+For connecting your clusters, also write down these values. You enter them in the Kubex Collection Stack values file when you follow *Connect your clusters* in the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide).
+
+| Setting | Your value | From |
+| --- | --- | --- |
+| Kubex hostname |  | Step 1 |
+| Cluster name, for each cluster |  | Step 1 (Clusters you connect to Kubex) |
+| HTTP proxy (host, port, credentials), if used |  | Step 1 (Clusters you connect to Kubex) |
+
+## Need help?
+
+For environments above 200,000 running containers, or if you aren't sure which tier fits, contact Kubex Support with:
+
+- your running container count per cluster;
+- the number of clusters;
+- your expected growth over the next 12 months.

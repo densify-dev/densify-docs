@@ -1,0 +1,792 @@
+---
+title: "Self-Hosted Kubex: Installation Guide"
+sidebarTitle: "Installation Guide"
+---
+
+## Overview
+
+You install Kubex into your own Kubernetes cluster by loading the Kubex images into your registry, installing the Kubex operator, and applying one `KubexApp` resource. The operator then deploys and manages everything else. You then connect your Kubernetes clusters to Kubex by installing the Kubex Collection Stack in each of them.
+
+**Namespaces and what runs in them**
+
+| Namespace | Created by | What runs there |
+| --- | --- | --- |
+| `cnpg-system` | You (Step 1), if CNPG is not already installed | CloudNativePG **operator** only. It manages PostgreSQL clusters in other namespaces; no database runs here. |
+| `rabbitmq-system` | You (Step 1), if the RabbitMQ operator is not already installed | RabbitMQ Cluster **Operator** only. It manages RabbitMQ clusters in other namespaces; no message broker runs here. |
+| `kubex-operator-system` | You (Step 3) | Kubex operator. |
+| `<namespace>` (your choice, for example `kubex-server`) | You (Step 4a) | Your Kubex instance, all deployed by the Kubex operator: PostgreSQL database pods (run by the CNPG operator), RabbitMQ broker pods (run by the RabbitMQ operator), Redis, the Kubex web UI and analysis services, and one-time setup jobs (database schema, file storage) |
+
+Don't use `kubex` for your Kubex instance if you'll also connect this cluster to Kubex: the Kubex Collection Stack installs into a namespace named `kubex` (Step 7).
+
+**Storage**
+
+The Kubex operator requests all volumes through the storage classes you name in Step 5. You don't create volumes yourself unless your cluster has no storage provisioner (see **Appendix A**).
+
+| Component | Access mode | Size set in `KubexApp` |
+| --- | --- | --- |
+| PostgreSQL | ReadWriteOnce | `database.postgresStorageSize` |
+| RabbitMQ | ReadWriteOnce | `rabbitmq.storageSize` |
+| Redis | ReadWriteOnce | `redis.storageSize` |
+| Kubex analysis file storage | ReadWriteMany | `storage.managed.agnostic.size` |
+| Kubex customer file storage | ReadWriteMany | `storage.managed.customer.size` |
+
+Storage sizes can't be changed after installation, so use the values for your tier from the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide).
+
+**Sizing: CPU, memory and storage sizes**
+
+How much CPU, memory and storage Kubex needs depends on the size of your environment. Before you install, use the [Kubex Self-Hosted Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide) to choose your tier and get your values: the `sizing` setting (which sets CPU and memory for all Kubex components), the storage sizes above, and the cluster capacity to reserve.
+
+The installation has seven steps:
+
+1. Install the prerequisite operators.
+2. Load the Kubex images into your registry.
+3. Install the Kubex operator.
+4. Create the namespace, choose storage classes and apply the license key Secret.
+5. Deploy the `KubexApp` resource, verify it, and expose the web UI.
+6. Configure Kubex: log in, set up account email and add users.
+7. Connect your Kubernetes clusters to Kubex.
+
+Throughout this guide, replace values in angle brackets, such as `<namespace>`, with your own.
+
+After installation, use the [Kubex Self-Hosted Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide) to upgrade Kubex to a new version, change CPU and memory, or replace the license key.
+
+## Before you begin
+
+Complete the [Kubex Self-Hosted Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide) first. Before you start, you need:
+
+- everything in its Step 1 (prerequisites): cluster access, tools, a container registry, the Kubex installation files and license key Secret file, storage classes and an ingress controller;
+- your installation values from its Step 5: the `sizing` value, storage sizes and storage classes;
+- for each cluster you'll connect to Kubex: the prerequisites in *Clusters you connect to Kubex* ([Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide), Step 1), and your values for connecting clusters from its Step 5.
+
+Your ReadWriteMany storage class for Kubex file storage must create volumes owned by UID/GID 3000. Most classes need extra settings for this; check *File storage ownership* in Step 4b early, as it may need your storage team.
+
+## Step 1: Install the prerequisite operators
+
+Kubex uses the CloudNativePG (CNPG) operator to run PostgreSQL and the RabbitMQ Cluster Operator to run RabbitMQ. Skip this step for any operator already running in your cluster.
+
+Install the CNPG operator:
+
+```bash
+helm repo add cnpg https://cloudnative-pg.github.io/charts
+helm upgrade --install cnpg \
+  --namespace cnpg-system \
+  --create-namespace \
+  cnpg/cloudnative-pg
+```
+
+Install the RabbitMQ Cluster Operator:
+
+```bash
+kubectl apply -f "https://github.com/rabbitmq/cluster-operator/releases/latest/download/cluster-operator.yml"
+```
+
+Check that both operators are running before you continue:
+
+```bash
+kubectl get pods -n cnpg-system
+kubectl get pods -n rabbitmq-system
+```
+
+For more detail, see the [CNPG chart documentation](https://github.com/cloudnative-pg/charts/blob/main/charts/cloudnative-pg/README.md) and the [RabbitMQ operator installation guide](https://www.rabbitmq.com/kubernetes/operator/install-operator).
+
+## Step 2: Load the Kubex images into your registry
+
+Kubex images are delivered as two archives that you load and push to your own registry. The `container-images` archive also contains the Kubex operator Helm chart, which you use in Step 3. You repeat this step for every new Kubex version; see the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide).
+
+**2a. Extract and load the images**
+
+```bash
+mkdir -p kubex-install && cd kubex-install
+
+# Application images (the archive also contains the Helm chart)
+mkdir -p container-images-extracted
+tar -xzf ../container-images-<version>.tar.gz -C container-images-extracted
+gunzip -c container-images-extracted/images/container-images.tar.gz \
+  | docker load | tee -a load.log
+
+# PostgreSQL image
+gunzip -c ../postgres-image-<version>.tar.gz | docker load | tee -a load.log
+
+# Save the list of loaded images
+sed -n 's/^Loaded image: //p' load.log > kubex-images.txt
+cat kubex-images.txt
+```
+
+The list should look similar to this.
+
+```
+kubex/operator:<version>
+densify/den-web-prod:<version>
+densify/den-liquibase-postgres:<version>
+densify/dengo-analysis:<version>
+densify/dengo-tsdb-loader:<version>
+densify/dengo-container-data:<version>
+densify/dengo-rabbitmq-monitor:<version>
+densify/dengo-amqp-declarer:<version>
+km-lab/den-grid-vm-setup:<version>
+km-lab/den-cust-vm-setup:<version>
+cnpg:<version>
+```
+
+**2b. Tag and push the images to your registry**
+
+Keep each image's path and name exactly as loaded (for example, `densify/den-web-prod`) and only add your registry in front. The operator finds images by these paths, so changing them will cause the deployment to fail. If you need different image paths or names, contact Kubex Support.
+
+```bash
+REGISTRY=<your-registry>   # for example registry.example.com/kubex
+
+while read -r img; do
+  docker tag "$img" "$REGISTRY/$img"
+  docker push "$REGISTRY/$img"
+done < kubex-images.txt
+```
+
+Log in to your registry first (for example, `docker login <your-registry>`). If your cluster needs credentials to pull from this registry, create an image pull Secret in your Kubex namespace (Step 4a) and list it under `images.pullSecrets` in Step 5. The operator uses it for the Kubex, PostgreSQL, RabbitMQ and Redis pods.
+
+**2c. RabbitMQ and Redis images**
+
+RabbitMQ and Redis use public images that aren't in the Kubex archives:
+
+| Image | Used for |
+| --- | --- |
+| `rabbitmq:4.3-management` | RabbitMQ |
+| `curlimages/curl:8.10.1` | RabbitMQ setup job |
+| `redis:8` | Redis |
+
+**If your cluster can pull from Docker Hub,** skip this step. Kubex pulls these images from Docker Hub.
+
+**If it can't,** copy them into your registry from a workstation that can reach Docker Hub:
+
+```bash
+REGISTRY=<your-registry>
+
+for img in rabbitmq:4.3-management curlimages/curl:8.10.1 redis:8; do
+  docker pull --platform linux/amd64 "$img"
+  docker tag "$img" "$REGISTRY/$img"
+  docker push "$REGISTRY/$img"
+done
+```
+
+Then set the three images in Step 5 (see *Optional: RabbitMQ and Redis images from your registry*).
+
+## Step 3: Install the Kubex operator
+
+Install the Kubex operator from the Helm chart included in the `container-images` archive you extracted in Step 2. This also registers the `KubexApp` resource type in your cluster.
+
+```bash
+ls container-images-extracted/helm/   # shows kubex-operator-<chart-version>.tgz
+
+helm upgrade --install kubex-operator \
+  container-images-extracted/helm/kubex-operator-<chart-version>.tgz \
+  --namespace kubex-operator-system \
+  --create-namespace \
+  --set manager.image.repository=<your-registry>/kubex/operator \
+  --set manager.image.tag=<operator-image-tag>
+```
+
+- `<your-registry>` is the same registry you used in Step 2.
+- `<operator-image-tag>` is the tag of the `kubex/operator` image in `kubex-images.txt` (for example, `kubex/operator:2026.1.4-178` has tag `2026.1.4-178`).
+
+Check that the operator is running:
+
+```bash
+kubectl get pods -n kubex-operator-system
+kubectl get crd | grep -i kubex
+```
+
+## Step 4: Prepare the namespace, storage classes and license key
+
+**4a. Create the namespace**
+
+Create the namespace for your Kubex instance. All remaining resources go in this namespace.
+
+```bash
+kubectl create namespace <namespace>
+```
+
+**4b. Choose your storage classes**
+
+The Kubex operator creates all volumes for you. You only pick the storage classes to use in Step 5:
+
+- **Kubex file storage:** a class that supports **ReadWriteMany**, for example Amazon EFS, Azure Files or an NFS provisioner. **Each volume this class creates must be owned by UID 3000 and GID 3000** (see *File storage ownership* below).
+- **PostgreSQL, RabbitMQ and Redis:** any class that provisions volumes automatically. Your cluster's default class usually works. You can use one class for all three or separate classes. If you leave a storage class field out in Step 5, Kubex uses the cluster's default storage class; if the cluster has none, name a class. For the L tier, name an SSD-backed class unless your default class is one.
+
+List the storage classes in your cluster:
+
+```bash
+kubectl get storageclass
+```
+
+If your cluster has no storage provisioner, create the storage classes and volumes yourself first. See **Appendix A** at the end of this guide.
+
+**File storage ownership**
+
+Kubex runs as user ID (UID) 3000 and group ID (GID) 3000. During installation, a setup job writes files to both file-storage volumes and sets permissions on each volume's top-level directory. Only the directory's owner can change its permissions, so the setup job fails unless each volume's top-level directory is owned by UID 3000. Write permissions alone, even `0777`, aren't enough.
+
+Set up your ReadWriteMany storage class for your storage type:
+
+*Amazon EFS (EFS CSI driver).* Set `uid` and `gid` in the storage class. Each access point the driver creates then has its root directory owned by 3000:3000, and EFS applies that identity to all file access through it.
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubex-efs
+provisioner: efs.csi.aws.com
+parameters:
+  provisioningMode: efs-ap
+  fileSystemId: <efs-file-system-id>
+  directoryPerms: "775"
+  uid: "3000"
+  gid: "3000"
+  basePath: "/kubex"
+```
+
+*NFS with a dynamic provisioner (csi-driver-nfs, nfs-subdir-external-provisioner).* These provisioners have no setting for the owner of the directories they create. Instead, use a dedicated NFS export for Kubex that maps all users to UID/GID 3000. Directories the provisioner creates are then owned by 3000:3000. Example `/etc/exports` entry on a Linux NFS server:
+
+```
+/srv/nfs/kubex  <cluster-node-network>(rw,sync,no_subtree_check,all_squash,anonuid=3000,anongid=3000)
+```
+
+Then point the storage class at that export, for example with csi-driver-nfs:
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubex-nfs
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: <nfs-server>
+  share: /srv/nfs/kubex
+mountOptions:
+  - nfsvers=4.1
+```
+
+Use this export only for Kubex: `all_squash` makes every file on it owned by UID 3000. On NFS appliances (NetApp, Isilon and similar), ask your storage team for the equivalent setting (anonymous user mapped to UID/GID 3000). If that isn't possible, create the volumes yourself, owned by 3000:3000, as described in **Appendix A**.
+
+*Azure Files.* For SMB shares, ownership comes from mount options rather than the file system. Set `uid=3000` and `gid=3000` in the storage class `mountOptions`:
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubex-azurefile
+provisioner: file.csi.azure.com
+parameters:
+  skuName: Premium_LRS
+mountOptions:
+  - uid=3000
+  - gid=3000
+  - dir_mode=0775
+  - file_mode=0664
+```
+
+*Clusters without a storage provisioner:* see **Appendix A**.
+
+**Check your file storage class (optional)**
+
+To confirm the class works before you deploy, run a test pod as UID 3000 that changes the permissions of a new volume. Use any small image your cluster can pull (for example `busybox` from your registry). Save the following as `rwx-check.yaml`:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kubex-rwx-check
+  namespace: <namespace>
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: <rwx-storage-class>
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kubex-rwx-check
+  namespace: <namespace>
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsUser: 3000
+    runAsGroup: 3000
+  containers:
+    - name: check
+      image: <your-registry>/busybox:latest
+      command: ["sh", "-c", "ls -ldn /data && touch /data/test && chmod 775 /data && echo OK"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: kubex-rwx-check
+```
+
+```bash
+kubectl apply -f rwx-check.yaml
+kubectl logs -n <namespace> kubex-rwx-check   # last line should be OK
+kubectl delete -f rwx-check.yaml
+```
+
+If the log shows `Operation not permitted`, the volume isn't owned by UID 3000. Fix the storage class as described above.
+
+**4c. Apply the license key Secret**
+
+Kubex provides your license key as a ready-to-use Kubernetes Secret file. Apply it to your namespace without editing it:
+
+```bash
+kubectl apply -f <license-secret-file>.yaml -n <namespace>
+```
+
+Note the Secret's name (`metadata.name` in the file). You enter it as `appKeySecret` in Step 5. To confirm the Secret exists:
+
+```bash
+kubectl get secret -n <namespace>
+```
+
+To replace the license key later, see *Replace the license key* in the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide).
+
+## Step 5: Deploy Kubex
+
+Create a file named `kubexapp.yaml` with the content below, replacing the placeholders. Applying it tells the Kubex operator to create your instance.
+
+```yaml
+apiVersion: server.kubex.ai/v1
+kind: KubexApp
+metadata:
+  name: kubex-prod
+  namespace: <namespace>
+spec:
+  clusterName: <kubernetes-cluster-name>
+  timezone: America/New_York
+  appKeySecret: <license-secret-name>
+  sizing: <sizing>                          # from Planning Guide
+
+  images:
+    registry: "<your-registry>"
+    pullSecrets: [<pull-secret-name>]       # optional: only if your registry needs credentials
+
+  database:
+    postgresMode: cnpg
+    postgresStorageClass: <storage-class>   # optional: omit to use the cluster default
+    postgresStorageSize: <postgres-size>    # from Planning Guide
+
+  rabbitmq:
+    mode: operator
+    storageClass: <storage-class>           # optional: omit to use the cluster default
+    storageSize: <rabbitmq-size>            # from Planning Guide
+    legacyStartupProbe: true
+
+  redis:
+    mode: internal
+    storageClass: <storage-class>           # optional: omit to use the cluster default
+    storageSize: <redis-size>               # from Planning Guide
+
+  storage:
+    managed:
+      storageClassName: <rwx-storage-class>
+      agnostic:
+        size: <analysis-file-storage-size>  # from Planning Guide
+      customer:
+        size: <customer-file-storage-size>  # from Planning Guide
+```
+
+| Field | What to enter |
+| --- | --- |
+| `metadata.namespace` | The namespace from Step 4a |
+| `clusterName` | The name you use to identify this Kubernetes cluster in Kubex |
+| `timezone` | Your time zone in IANA format, for example `America/Toronto` |
+| `appKeySecret` | The name of the license key Secret from Step 4c |
+| `images.registry` | The registry you pushed the images to in Step 2 |
+| `images.pullSecrets` | Optional. The image pull Secret for your registry (Step 2b). Leave it out if your cluster can pull without credentials. |
+| Values marked `# from Planning Guide` | Your values from the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide) (its Step 5): `sizing` and storage sizes. |
+| `postgresStorageClass`, `rabbitmq.storageClass`, `redis.storageClass` | Optional. The storage class for PostgreSQL, RabbitMQ and Redis from Step 4b. Leave them out to use the cluster's default storage class. |
+| `storage.managed.storageClassName` | Required. The ReadWriteMany storage class from Step 4b. The operator creates both Kubex file-storage volumes with it. |
+| `storage.managed.agnostic.size`, `storage.managed.customer.size` | The file-storage sizes from the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide). If you leave them out, each volume is 10 Gi. |
+
+**Optional: adjust CPU and memory for one service**
+
+`sizing` sets CPU and memory for all services. To change one service, add it under `spec.services` with its own values. The override replaces the tier values for that service only.
+
+```yaml
+spec:
+  sizing: medium
+  services:
+    webservice:
+      resources:
+        requestCPU: "2"
+        requestMemory: 6Gi
+        limitCPU: "4"
+        limitMemory: 12Gi
+```
+
+- Use the service name in lowercase: `webservice`, `containeretl`, `containerupload`, `goanalysisconsumer`, `tsdbloader` or `rabbitmqmonitor`. An unknown name stops the deployment with a `not a known service` error.
+- Set all four values. Any value you leave out falls back to a fixed default, not to your tier.
+- PostgreSQL, RabbitMQ and Redis can't be overridden. They always use the values for your tier.
+- You can add or change overrides later: see *Change CPU and memory* in the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide).
+
+**Optional: RabbitMQ and Redis images from your registry**
+
+Only if you copied the images in Step 2c. Add them to `kubexapp.yaml` with their full path in your registry:
+
+```yaml
+spec:
+  rabbitmq:
+    image: <your-registry>/rabbitmq:4.3-management
+    setupImage: <your-registry>/curlimages/curl:8.10.1
+  redis:
+    image: <your-registry>/redis:8
+```
+
+- Enter the full path. Unlike the Kubex images, these settings don't use `images.registry`.
+- When these settings are set, Kubex uses exactly these images, including after upgrades. When a release changes the RabbitMQ or Redis version, its release notes say so; copy the new images and update these settings (see the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide)).
+
+Apply the file:
+
+```bash
+kubectl apply -f kubexapp.yaml
+```
+
+The Kubex operator now creates PostgreSQL, RabbitMQ and Redis, sets up the database, and starts the Kubex services. No further action is needed while it runs.
+
+## Verify the installation and access the web UI
+
+**Check the deployment**
+
+Watch the pods start in your namespace:
+
+```bash
+kubectl get pods -n <namespace> -w
+```
+
+The installation is complete when the `KubexApp` phase is `Ready`:
+
+```bash
+kubectl get kubexapp kubex-prod -n <namespace> -o jsonpath='{.status.phase}{"\n"}'
+```
+
+If the phase is `Blocked` or `Failed`, see *Instance in Blocked or Failed phase* in Troubleshooting.
+
+To see details of the instance state, and the Kubex operator logs:
+
+```bash
+kubectl describe KubexApp kubex-prod -n <namespace>
+kubectl logs -n kubex-operator-system deploy/kubex-operator-controller-manager -f
+```
+
+If you named your `KubexApp` something other than `kubex-prod`, use that name in these commands.
+
+**Expose Kubex (web UI and API)**
+
+The Kubex web UI and the API that your connected clusters use are both served by the `webservice-service` service on port **8086**.
+
+For a quick check of the web UI from your workstation, forward the port:
+
+```bash
+kubectl port-forward -n <namespace> svc/webservice-service 8086:8086
+```
+
+Port forwarding is only for checks. To connect clusters (Step 7), you must create an Ingress with HTTPS on port 443:
+
+- **Hostname:** the Kubex hostname from the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide). It must resolve from every cluster you connect.
+- **Certificate:** from a publicly trusted certificate authority. Certificates from a private (internal) certificate authority aren't supported yet for cluster connections.
+- **Uploads:** each connected cluster uploads one data file per hour, up to about 300 MB for a cluster of 200,000 containers. Set your ingress controller's request size limit to at least **512 MB** and its read and send timeouts to at least **600 seconds**. NGINX allows only 1 MB per request and 60-second timeouts by default. Set these on the Kubex Ingress only, not for the whole controller, so that your other applications aren't affected.
+
+Example for the NGINX ingress controller; adjust it for your controller:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kubex-web
+  namespace: <namespace>
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "512m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - <kubex.example.com>
+      secretName: <tls-secret>
+  rules:
+    - host: <kubex.example.com>
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webservice-service
+                port:
+                  number: 8086
+```
+
+Check that the web UI opens at `https://<kubex.example.com>` before proceeding with the initial application setup.
+
+## Step 6: Configure Kubex
+
+### Log in to Kubex
+
+Open the Kubex web UI using the hostname you configured during installation.
+
+Log in using the initial administrator credentials provided by Kubex. You are prompted to change your password the first time you log in.
+
+Set a new password and log in using your new credentials.
+
+The initial administrator account has full access to Kubex, including system configuration and user management.
+
+### Configure account email settings
+
+Kubex uses an SMTP server to send account setup, password reset and login verification emails.
+
+Before adding users, configure an SMTP server that is accessible from your Kubex installation.
+
+Go to **Settings → System Configuration → Security → Password Reset**.
+
+Configure the following settings using the values provided by your SMTP service provider or email administrator.
+
+| Setting | Description |
+| --- | --- |
+| Sender Email Address | Email address from which Kubex sends account emails. |
+| SMTP Server | SMTP server hostname or IP address. |
+| SMTP Port | SMTP server port. |
+| SMTP Username | Authentication username, if required. |
+| SMTP Password | Authentication password, if required. |
+| Enable SSL/TLS | Enable if required by your SMTP server. |
+
+If an **Encrypted SMTP Password** is configured, it takes precedence over **SMTP Password**.
+
+Click **Save**.
+
+### Add users
+
+After configuring account email settings, you can add users and assign roles in **User Management**.
+
+New users receive an email with a link to set their password.
+
+For more information about user management and available roles, see [User Access Control (RBAC)](/docs/WebHelp_Densify_Cloud/Content/Administration/Kubex_User_Mgmt_RBAC).
+
+### Optional: analysis frequency and data refresh
+
+Two system settings control how often Kubex recalculates recommendations and refreshes the data behind its node group pages. Go to **Settings → System Configuration → Container Optimization**.
+
+Running these more often gives you fresher results, but keeps the analysis services and PostgreSQL busy for more of the day. If you run them more often than recommended for your tier, the services may need more CPU and memory than your tier provides (see *Optional: adjust CPU and memory for one service* in Step 5). That means more infrastructure and higher costs.
+
+**Analysis frequency** (**Tsdbloader Allowed Analysis Hours**)
+
+Kubex analyzes the data that your connected clusters upload every hour. This setting lists the hours of the day (0–23, comma-separated) after which an analysis runs. If it's empty, an analysis runs after every hourly upload.
+
+| Tier | Recommended | Value |
+| --- | --- | --- |
+| S | Every 2 hours | `0,2,4,6,8,10,12,14,16,18,20,22` |
+| M | Every 4 hours | `0,4,8,12,16,20` |
+| L | Every 8 hours | `0,8,16` |
+
+Hours are in UTC.
+
+**Data refresh for node group pages** (**TBD: setting name**)
+
+The Node Group Capacity and Node Group Risk pages read from summary tables that Kubex refreshes on a schedule. **TBD:** what the setting controls, its unit, default and recommended value per tier.
+
+## Step 7: Connect your clusters
+
+Kubex collects container data from your Kubernetes clusters, and runs automation in them, through the **Kubex Collection Stack**, a Helm chart you install in each cluster. Install it in every cluster you want Kubex to optimize, including the cluster where Kubex runs. The stack connects out to Kubex over HTTPS; Kubex never connects into your clusters.
+
+**7a. Install the Kubex Collection Stack in each cluster**
+
+Follow [Connect Your Kubernetes Clusters](/docs-kubex/Content/Kubex/Data_Collection_Overview) in the Kubex documentation, with these differences:
+
+- Use chart version **1.1.50 or later**. Earlier versions accept only `*.kubex.ai` hostnames. If a cluster already runs an older version, upgrade it first.
+- In `values-edit.yaml`, set your Kubex hostname:
+
+```yaml
+stack:
+  densify:
+    username: <kubex-user>                   
+    encrypted_password: <encrypted-password> 
+
+container-optimization-data-forwarder:
+  config:
+    forwarder:
+      densify:
+        url:
+          host: <kubex.example.com>   # hostname only: no https:// and no port
+    clusters:
+      - name: <cluster-name>          # unique across all connected clusters
+```
+
+- **Proxy:** if the cluster reaches Kubex through an HTTP proxy, add the proxy under `container-optimization-data-forwarder.config.forwarder.proxy` (see the chart's values file). Only data collection supports a proxy; automation needs a direct connection.
+- **Images:** the stack pulls its images from Docker Hub, `quay.io` and `registry.k8s.io`. Each cluster you connect must be able to reach these registries, directly or through its own image proxy.
+
+**7b. Turn on automation (optional)**
+
+Install the `kubex-crds` chart and set `kubex-automation-engine.enabled: true`, as described in [Getting Started with Kubex Automation Engine](/docs-kubex/Content/Kubex/automation-engine/getting-started). Automation uses the same hostname and user as data collection; no other settings are needed.
+
+**7c. Check the connection**
+
+The stack runs a data collection job when it installs and every hour after that. Check that the job completed:
+
+```bash
+kubectl get jobs -n kubex
+kubectl logs -n kubex job/<job-name>
+```
+
+Then open **Data Collection Status** in the Kubex web UI. The cluster appears within an hour, and analyzed results within the following hour.
+
+## Troubleshooting
+
+To upgrade Kubex, change CPU and memory, or replace the license key, see the [Kubex Self-Hosted Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide).
+
+| Symptom | What to check |
+| --- | --- |
+| Pods stuck in `ImagePullBackOff` | Images were pushed with their original paths (Step 2b); `images.registry` matches your registry; the cluster can authenticate to the registry (`images.pullSecrets`). For RabbitMQ or Redis pods: the cluster can reach Docker Hub, or the images are copied to your registry and set in `kubexapp.yaml` (Step 2c) |
+| Pods or claims stuck in `Pending` | `kubectl get pvc -n <namespace>`: claims must be `Bound`; storage class names in `kubexapp.yaml` exist; the `storage.managed` class supports ReadWriteMany |
+| PostgreSQL or RabbitMQ not created | The CNPG and RabbitMQ operators are running (Step 1) |
+| Setup job `<name>-grid-storage-bootstrap` or `<name>-customer-storage-bootstrap` fails, and its log shows `Operation not permitted` on `chmod` | The ReadWriteMany volumes aren't owned by UID 3000. Fix the storage class as described in *File storage ownership* (Step 4b), then run `kubectl delete -f kubexapp.yaml` and `kubectl apply -f kubexapp.yaml`. Do this only during the first installation: deleting the `KubexApp` also deletes its database and volumes. |
+| Kubex still reports an invalid or expired license key after you applied a new one | Restart webservice and tsdbloader as described in *Replace the license key* in the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide) |
+| Phase is `Blocked` or `Failed` | See *Instance in Blocked or Failed phase* below |
+| Stack install fails with `must end with .kubex.ai or .densify.com` | The stack chart is older than 1.1.50. Upgrade it (Step 7a). |
+| Data collection job fails with a certificate error (`x509`, `certificate signed by unknown authority`) | The Kubex certificate isn't from a publicly trusted certificate authority (*Expose Kubex*) |
+| Data collection job fails to connect or times out | The Kubex hostname resolves from the connected cluster, and the cluster can reach it on port 443 (directly, or through the proxy); the ingress read and send timeouts are at least 600 seconds (*Expose Kubex*) |
+| Data collection job fails with `413 Request Entity Too Large` | Raise the ingress request size limit to at least 512 MB (*Expose Kubex*) |
+| Cluster doesn't appear in Data Collection Status | The data collection job completed (Step 7c); the cluster name is unique |
+| Any other failure | Kubex operator logs in `kubex-operator-system`, and `kubectl describe KubexApp kubex-prod -n <namespace>` |
+
+### Instance in Blocked or Failed phase
+
+The operator stops when an instance reaches `Blocked` or `Failed`. It doesn't retry, even after you fix the cause. This can happen during installation, an upgrade or a settings change. To recover:
+
+1. **Find the cause.** Run the command below. In its output, check `Phase`, and the `Conditions` whose status is `False`: their message says what failed.
+
+```bash
+kubectl describe kubexapp kubex-prod -n <namespace>
+```
+
+For more detail, check the operator logs:
+
+```bash
+kubectl logs -n kubex-operator-system deploy/kubex-operator-controller-manager
+```
+
+2. **Fix the cause.** For example:
+    - **A Secret is missing:** create it.
+    - **The spec is invalid:** correct `kubexapp.yaml` and apply it again.
+    - **A service exceeded its health timeout:** wait until its pods are `Running` and ready. A first installation can exceed the timeout while images are still downloading.
+3. **Delete any failed Jobs.** Deleting only their pods isn't enough, because the operator checks the Job status.
+
+```bash
+kubectl get jobs -n <namespace>
+kubectl delete job <job-name> -n <namespace>
+```
+
+4. **Restart the instance** (requires kubectl 1.24 or later):
+
+```bash
+kubectl patch kubexapp kubex-prod -n <namespace> --subresource=status \
+  --type=merge -p '{"status":{"phase":"Pending"}}'
+```
+
+5. **Check the phase** until it shows `Ready`. It returns to `Ready` within a few minutes if nothing else is wrong.
+
+```bash
+kubectl get kubexapp kubex-prod -n <namespace> -o jsonpath='{.status.phase}{"\n"}'
+```
+
+If the phase returns to `Blocked` or `Failed`, repeat from step 1.
+
+Don't use this procedure to get past a message saying a downgrade or a major-version change is blocked. Install the correct operator version, or contact Kubex Support.
+
+If the problem persists, contact Kubex Support with the operator logs, the output of `kubectl describe kubexapp kubex-prod -n <namespace>`, and the output of `kubectl get pods,jobs -n <namespace>`.
+
+## Appendix A: Clusters without a storage provisioner
+
+Skip this appendix if your cluster provisions volumes automatically. Otherwise, create storage classes with no provisioner and one PersistentVolume for each volume Kubex requests. The operators then bind their claims to these volumes. Each volume's size and access mode must match the `KubexApp` settings.
+
+| Volume | Storage class (example) | Access mode | Size |
+| --- | --- | --- | --- |
+| Kubex analysis file storage | `kubex-storage` | ReadWriteMany | `storage.managed.agnostic.size` |
+| Kubex customer file storage | `kubex-storage` | ReadWriteMany | `storage.managed.customer.size` |
+| PostgreSQL | `kubex-local` | ReadWriteOnce | `postgresStorageSize` |
+| RabbitMQ | `kubex-local` | ReadWriteOnce | `rabbitmq.storageSize` |
+| Redis | `kubex-local` | ReadWriteOnce | `redis.storageSize` |
+
+**Storage classes**
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubex-storage
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubex-local
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+```
+
+**Kubex file storage volumes (shared, ReadWriteMany).** The example uses NFS; replace the `nfs` section with your storage type. Create a second volume the same way for customer file storage.
+
+First, create both folders on the storage server, owned by UID/GID 3000 (see *File storage ownership* in Step 4b):
+
+```bash
+mkdir -p <export-path>/agnostic <export-path>/customer
+chown 3000:3000 <export-path>/agnostic <export-path>/customer
+chmod 775 <export-path>/agnostic <export-path>/customer
+```
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: <namespace>-agnosticvolume
+spec:
+  capacity:
+    storage: <file-storage-size>
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kubex-storage
+  volumeMode: Filesystem
+  nfs:
+    server: <nfs-server>
+    path: <export-path>/agnostic
+```
+
+**PostgreSQL, RabbitMQ and Redis volumes (local disk).** Example for PostgreSQL; repeat for RabbitMQ and Redis with their sizes.
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: kubex-postgres-pv
+spec:
+  capacity:
+    storage: <postgres-size>
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: kubex-local
+  persistentVolumeReclaimPolicy: Retain
+  local:
+    path: <directory-on-node>   # must already exist on the node
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - <node-name>
+```
+
+In Step 5, set `storage.managed.storageClassName` to `kubex-storage` and the other storage class fields to `kubex-local`.

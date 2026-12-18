@@ -87,6 +87,10 @@
             "destination": "/docs/WebHelp_Densify_Cloud/Content/Densify_Com/Using_the_Public_Cloud_Connection_Wizard"
         }
     ],
+    "banner": {
+        "content": "**New:** Kubex can now run in your own Kubernetes cluster. [Learn about Self-Hosted Kubex](/docs-kubex/Content/Self_Hosted/Self_Hosted_Overview)",
+        "dismissible": true
+    },
     "navigation": {
         "groups": [
             {
@@ -142,6 +146,15 @@
                             "docs-kubex/Content/Kubex/Cluster_Data_Interface"
                         ]
                     }
+                ]
+            },
+            {
+                "group": "Self-Hosted Kubex",
+                "pages": [
+                    "docs-kubex/Content/Self_Hosted/Self_Hosted_Overview",
+                    "docs-kubex/Content/Self_Hosted/Planning_Guide",
+                    "docs-kubex/Content/Self_Hosted/Installation_Guide",
+                    "docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide"
                 ]
             },
             {
