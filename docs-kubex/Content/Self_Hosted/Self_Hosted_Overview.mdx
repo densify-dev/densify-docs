@@ -1,0 +1,49 @@
+---
+title: "Self-Hosted Kubex"
+sidebarTitle: "Overview"
+description: "Run Kubex in your own Kubernetes cluster."
+---
+
+Kubex is available as a service (Kubex SaaS) or self-hosted in your own Kubernetes cluster. With Self-Hosted Kubex, the Kubex server, its database and its message queue all run in your environment, and your data stays there.
+
+## How it works
+
+You install the **Kubex operator** in a Kubernetes cluster you choose, and apply one `KubexApp` resource. The operator then deploys and manages everything else:
+
+- the Kubex web UI and API;
+- the analysis services that produce recommendations;
+- PostgreSQL, RabbitMQ and Redis, which run in your cluster.
+
+You connect your Kubernetes clusters to it with the **Kubex Collection Stack**, the same Helm chart used with Kubex SaaS. The stack in each cluster connects out to your Kubex hostname over HTTPS; Kubex never connects into your clusters.
+
+Kubex releases come as image archives that you load into your own container registry. To upgrade, you load the new images and upgrade the operator, which then upgrades your instance.
+
+## What's included
+
+| Capability | SaaS | Self-hosted |
+| --- | --- | --- |
+| Container, node and GPU optimization for Kubernetes | Yes | Yes |
+| Kubernetes dashboards and Container Explorer | Yes | Yes |
+| Kubex Automation Engine | Yes | Yes |
+| Public cloud optimization (AWS, Azure, GCP, OCI) | Yes | No |
+| Kubex AI features | Yes | No |
+
+Pages and sections in these docs that apply to Kubex SaaS only are marked **SaaS only**.
+
+## Sizes
+
+Self-Hosted Kubex comes in three sizes, based on the number of running containers across all the clusters you connect:
+
+| Size | Running containers |
+| --- | --- |
+| S | Up to 10,000 |
+| M | 10,000 – 50,000 |
+| L | 50,000 – 200,000 |
+
+For more than 200,000 running containers, contact Kubex for sizing. The [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide) lists the CPU, memory and storage each size needs.
+
+## Get started
+
+1. **Plan:** check the prerequisites, choose your size and reserve capacity with the [Planning Guide](/docs-kubex/Content/Self_Hosted/Planning_Guide).
+2. **Install:** deploy Kubex and connect your clusters with the [Installation Guide](/docs-kubex/Content/Self_Hosted/Installation_Guide).
+3. **Maintain:** upgrade Kubex, change its size or replace the license key with the [Upgrade and Maintenance Guide](/docs-kubex/Content/Self_Hosted/Upgrade_and_Maintenance_Guide).
