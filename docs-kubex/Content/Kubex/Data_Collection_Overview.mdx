@@ -68,7 +68,7 @@ helm upgrade --install kubex-crds kubex/kubex-crds \
   --create-namespace
 ```
 
-The `kubex-crds` chart must be installed before the stack creates automation-engine resources.
+Install `kubex-crds >= 1.21.1` in the same namespace before enabling or upgrading the engine.
 
 6. If your cluster is not OpenShift, run this command:
 
