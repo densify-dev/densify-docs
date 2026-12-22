@@ -89,8 +89,8 @@ The Kubex ML Model is a representative 24-hour utilization profile built from hi
 - **Adaptive Combined (Quick Upsizing and Downsizing)**: Responds quickly to increases in utilization while ensuring that temporary spikes do not result in unnecessarily high resource requests once utilization returns to normal levels.  
 
     There are 2 parameters when this option is chosen:
-    - *Recent Evaluation Window*: Most recent look back period to check to higher utilization which would result in Request upsizing.
-    - *Evevated Hours*: # of hours of higher utilization within the evaluation window. E.g., 2hrs out of the last 24hrs with higher utilization = Request upsizing.
+    - *Recent Evaluation Window*: Most recent look back period to check for higher utilization which would result in Request upsizing.
+    - *Elevated Hours*: # of hours of higher utilization within the evaluation window. E.g., 2hrs out of the last 24hrs with higher utilization = Request upsizing.
      
 - **Combined (Gradual Upsizing and Downsizing)**: Builds a representative 24-hour utilization model from historical workload data, giving equal weight to utilization metrics regardless of their recency. This allows for gradual adjustments to resource requests as workload patterns evolve.
 
