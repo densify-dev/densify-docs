@@ -1,6 +1,38 @@
 ---
 title: "Kubex Automation Engine"
 ---
+<Accordion title="1.22.0 - December 23, 2026">
+  ### Breaking
+  - **[Node allocatable capacity check disabled by default](https://github.com/densify-dev/helm-charts/blob/master/charts/kubex-automation-engine/BREAKING.md#upgrading-to-1220-or-later-node-allocatable-capacity-check-disabled-by-default)**: `spec.safetyChecks.requireNodeAllocatable` now defaults to `false` on AutomationStrategy and ClusterAutomationStrategy resources, so a new strategy no longer filters request increases that exceed node allocatable capacity. Existing strategies keep the value they have, including the ones this chart creates.
+  
+  **Added:**
+  - Support OpenShift DeploymentConfigs as opt-in workload targets for automation policies, including Pod ownership through ReplicationControllers.
+  - Optional `spec.failuresDuringMonitoring` on `RollbackPolicy` and `ClusterRollbackPolicy` sets how many OOM kills or crashes a pod may have during the monitoring window before it counts as unhealthy. The default of `2` tolerates one failure.
+  
+  **Changed:**
+  - Recommendations can now list resources to leave `unset`, per container. Only rollback uses this for now, to remove values that automation added.
+  - `spec.scope.namespaceSelector` is now optional on `ClusterCompactionPolicy`. A policy without it applies to every namespace except protected ones. Upgrade the `kubex-crds` chart first; older CRDs reject a policy without the selector.
+  - Ephemeral-storage automation no longer needs `EPHEMERAL_STORAGE_AUTOMATION_ENABLED`, so you can remove it from your Helm values. A strategy that already allows storage changes starts making them after the upgrade, including evictions with `restartStrategy: Evict`. For those workloads, a rollback monitoring window that is open during the upgrade can end in a rollback.
+  - A vLLM container under KV cache sizing is analyzed again soon after it starts or is resized, instead of waiting out `analysis.interval`.
+  
+  **Fixed:**
+  - Rollback monitoring now starts for a workload whose recommendation is only partly applied, such as when the strategy, an HPA or VPA, or a LimitRange holds back some values. Before, a failure after such a resize was not rolled back.
+  - A resource quota scoped with `scopeSelector` to `BestEffort`, `NotBestEffort`, `Terminating` or `NotTerminating` pods is now applied to the pods it covers by the quota checks. Before, only the `scopes` form and `PriorityClass` selectors were. A quota with several scopes now covers a pod only when all of them match, and the `Terminating` scopes follow the pod's `activeDeadlineSeconds`, as in Kubernetes; before, one matching scope was enough and they followed pod deletion. The `CrossNamespacePodAffinity` scope and `PriorityClass` in `scopes` are now recognised; before, such a quota was skipped. Pods are classed as BestEffort the way Kubernetes does: only positive CPU and memory values count.
+  - `RollbackTargetBlocked` is now also reported while a rollback waits on a pod that is not Ready and whose remaining rollback values admission would block.
+  - A rollback whose source is ambiguous, such as two LimitRanges with different defaults for a resource or StrimziPodSet pod manifests that differ, now reports a `RollbackSourceAmbiguous` warning event. For a StrimziPodSet, the differing value is left as it is instead of being copied from the first manifest.
+  - With `rollbackTarget: lastSuccessful`, a workload's first recommendation that fails is now rolled back to the workload's manifest. Before, the rollback restored the failing values.
+  - A rollback now removes a CPU, memory or ephemeral storage request or limit that automation added and the rollback source never set. Before, the value stayed, and a workload whose manifest sets no resources went to `failedPermanent`. See [Rollback Backoff](/docs-kubex/Content/Kubex/automation-engine/rollback-backoff).
+  - A rollback to the manifest now restores a request the manifest leaves out to its limit, and a value set by a LimitRange default to that default, as the API server does for a new pod.
+  - Rollback monitoring no longer counts a pod as healthy just because it is Running and Ready when the window ends, if it was OOM killed or crashed earlier in the window. Such failures count toward `spec.failuresDuringMonitoring`.
+  - With KV cache sizing off, vLLM containers are skipped again, as before 1.21.1, and any target they have is withdrawn. In 1.21.1, `Apply` mode could shrink a pod until vLLM failed to start. See [vLLM KV-cache sizing](/docs-kubex/Content/Kubex/automation-engine/vllm-kv-cache-sizing).
+  - A vLLM cache that preempts is now sized up instead of having its target withdrawn.
+  - A resize no longer restarts a vLLM cache's sizing history. History across cache sizes needs `kubex-autotuner` 1.0.3.
+  - A vLLM workload whose pods were all just replaced no longer waits a full `interval` for its next KV cache sizing.
+  - On KAI, a vLLM container sized from KV cache occupancy gets its GPU fraction from memory alone, so a busy engine is no longer skipped with `above-one-gpu`. Some existing targets may move down; review such workloads in `RecommendOnly` first.
+  - The controller is built with an updated `grpc-gateway` dependency that fixes a published critical-severity CVE.
+  - In `Apply` mode, a container with no previous target, as after the policy was in `RecommendOnly`, which clears it, takes the GPU fraction its pods already run as the target when the new one is within `minimumChangePercent` of it. Its pods are no longer restarted for a step such as 0.30 to 0.31 GPU. A larger change, a vLLM fraction under what its KV cache needs, or pods not started in the current sharing mode, read from each pod, still replaces it.
+</Accordion>
+
 <Accordion title="1.21.2 - December 16, 2026">
   **Added:**
   - Set `priorityClassName` to assign an existing Kubernetes PriorityClass to the engine pod. Leave it unset to keep the cluster's default priority.
